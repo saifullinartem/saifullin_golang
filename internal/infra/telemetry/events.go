@@ -20,6 +20,7 @@ type Events struct {
 }
 
 type PositionMetrics struct {
+	ctx      context.Context
 	stale    metric.Int64Counter
 	requests metric.Int64Counter
 	duration metric.Float64Histogram
@@ -29,7 +30,7 @@ type PositionMetrics struct {
 	active   atomic.Int64
 }
 
-func NewPositionMetrics(m metric.Meter) (*PositionMetrics, error) {
+func NewPositionMetrics(ctx context.Context, m metric.Meter) (*PositionMetrics, error) {
 	stale, err := m.Int64Counter("tripgo.stale_checks")
 	if err != nil {
 		return nil, err
@@ -50,28 +51,27 @@ func NewPositionMetrics(m metric.Meter) (*PositionMetrics, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &PositionMetrics{stale: stale, requests: requests, duration: duration, rows: rows, saved: saved}
+	result := &PositionMetrics{ctx: ctx, stale: stale, requests: requests, duration: duration, rows: rows, saved: saved}
 	_, _ = m.Int64ObservableGauge("tripgo.position_requests.queue.size", metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error { o.Observe(result.queue.Load()); return nil }))
 	_, _ = m.Int64ObservableGauge("tripgo.position_requests.workers.active", metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error { o.Observe(result.active.Load()); return nil }))
 	return result, nil
 }
 
 func (m *PositionMetrics) Stale(result string) {
-	m.stale.Add(context.Background(), 1, metric.WithAttributes(attribute.String("result", result)))
+	m.stale.Add(m.ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
 func (m *PositionMetrics) Request(result string, d time.Duration) {
-	ctx := context.Background()
 	attrs := metric.WithAttributes(attribute.String("result", result))
-	m.requests.Add(ctx, 1, attrs)
+	m.requests.Add(m.ctx, 1, attrs)
 	if result != "cancelled" {
-		m.duration.Record(ctx, d.Seconds(), attrs)
+		m.duration.Record(m.ctx, d.Seconds(), attrs)
 	}
 }
-func (m *PositionMetrics) Saved()                  { m.saved.Add(context.Background(), 1) }
+func (m *PositionMetrics) Saved()                  { m.saved.Add(m.ctx, 1) }
 func (m *PositionMetrics) QueueSize(value int)     { m.queue.Store(int64(value)) }
 func (m *PositionMetrics) WorkersActive(delta int) { m.active.Add(int64(delta)) }
-func (m *PositionMetrics) RowsRead(value int)      { m.rows.Record(context.Background(), int64(value)) }
+func (m *PositionMetrics) RowsRead(value int)      { m.rows.Record(m.ctx, int64(value)) }
 
 func NewEvents(m metric.Meter) (*Events, error) {
 	c, err := m.Int64Counter("tripgo.trips.created")

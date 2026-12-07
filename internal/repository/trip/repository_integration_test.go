@@ -58,7 +58,7 @@ func setup(t *testing.T) (context.Context, *pgxpool.Pool, *repository.Repository
 	}
 	t.Cleanup(pool.Close)
 	files, err := filepath.Glob("../../../migrations/*.sql")
-	if err != nil || len(files) != 4 {
+	if err != nil || len(files) == 0 {
 		t.Fatalf("migration files=%v,error=%v", files, err)
 	}
 	for _, file := range files {

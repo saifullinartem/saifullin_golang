@@ -72,8 +72,11 @@ func queryLabels(sql string) (string, string) {
 	for i, p := range parts {
 		if (strings.EqualFold(p, "INTO") || strings.EqualFold(p, "FROM") || strings.EqualFold(p, "UPDATE")) && i+1 < len(parts) {
 			candidate := strings.Trim(parts[i+1], "\"")
-			if candidate == "trips" || candidate == "trip_status_history" {
+			switch candidate {
+			case "trips", "trip_status_history", "trip_positions", "processed_commands":
 				table = candidate
+			}
+			if table != "" {
 				break
 			}
 		}

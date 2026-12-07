@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,8 +31,14 @@ type Config struct {
 	PositionWorkers         int
 	PositionQueueSize       int
 	PositionScanBatchSize   int
-	PushHTTPURL             string
+	PushGRPCAddr            string
 	PushRequestTimeout      time.Duration
+	GRPCAddr                string
+	BrokerBrokers           []string
+	TripEventsTopic         string
+	TripCommandsTopic       string
+	TripCommandsDLQTopic    string
+	ConsumerGroup           string
 }
 
 func Load() (Config, error) {
@@ -87,6 +94,9 @@ func Load() (Config, error) {
 	if err := loadPositionConfig(&cfg); err != nil {
 		return Config{}, err
 	}
+	if err := loadEventConfig(&cfg); err != nil {
+		return Config{}, err
+	}
 
 	if cfg.DatabaseMaxConns < 1 || cfg.DatabaseMinConns < 0 || cfg.DatabaseMinConns > cfg.DatabaseMaxConns {
 		return Config{}, fmt.Errorf("DATABASE_MIN_CONNS must be between 0 and DATABASE_MAX_CONNS")
@@ -134,7 +144,38 @@ func loadPositionConfig(cfg *Config) error {
 	if cfg.PositionScanBatchSize, err = intDefault("POSITION_SCAN_BATCH_SIZE", 100); err != nil || cfg.PositionScanBatchSize < 1 {
 		return fmt.Errorf("POSITION_SCAN_BATCH_SIZE must be positive")
 	}
-	cfg.PushHTTPURL = os.Getenv("PUSH_HTTP_URL")
+	return nil
+}
+
+func loadEventConfig(cfg *Config) error {
+	for _, setting := range []struct {
+		name   string
+		target *string
+	}{
+		{"GRPC_ADDR", &cfg.GRPCAddr},
+		{"PUSH_GRPC_ADDR", &cfg.PushGRPCAddr},
+		{"TRIP_EVENTS_TOPIC", &cfg.TripEventsTopic},
+		{"TRIP_COMMANDS_TOPIC", &cfg.TripCommandsTopic},
+		{"TRIP_COMMANDS_DLQ_TOPIC", &cfg.TripCommandsDLQTopic},
+		{"CONSUMER_GROUP", &cfg.ConsumerGroup},
+	} {
+		value, err := required(setting.name)
+		if err != nil {
+			return err
+		}
+		*setting.target = value
+	}
+	for broker := range strings.SplitSeq(os.Getenv("BROKER_BROKERS"), ",") {
+		if broker = strings.TrimSpace(broker); broker != "" {
+			cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
+		}
+	}
+	if len(cfg.BrokerBrokers) == 0 {
+		return fmt.Errorf("BROKER_BROKERS must contain at least one broker address")
+	}
+	if cfg.TripCommandsTopic == cfg.TripCommandsDLQTopic || cfg.TripCommandsTopic == cfg.TripEventsTopic || cfg.TripCommandsDLQTopic == cfg.TripEventsTopic {
+		return fmt.Errorf("TRIP_EVENTS_TOPIC, TRIP_COMMANDS_TOPIC and TRIP_COMMANDS_DLQ_TOPIC must be distinct")
+	}
 	return nil
 }
 

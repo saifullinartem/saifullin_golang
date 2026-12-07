@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 	time "time"
 
+	uuid "github.com/google/uuid"
 	model "github.com/saifullinartem/saifullin_golang/internal/model"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -130,6 +131,45 @@ func (m *MocktxManager) Do(arg0 context.Context, arg1 func(context.Context) erro
 func (mr *MocktxManagerMockRecorder) Do(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Do", reflect.TypeOf((*MocktxManager)(nil).Do), arg0, arg1)
+}
+
+// Mockinbox is a mock of inbox interface.
+type Mockinbox struct {
+	ctrl     *gomock.Controller
+	recorder *MockinboxMockRecorder
+	isgomock struct{}
+}
+
+// MockinboxMockRecorder is the mock recorder for Mockinbox.
+type MockinboxMockRecorder struct {
+	mock *Mockinbox
+}
+
+// NewMockinbox creates a new mock instance.
+func NewMockinbox(ctrl *gomock.Controller) *Mockinbox {
+	mock := &Mockinbox{ctrl: ctrl}
+	mock.recorder = &MockinboxMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *Mockinbox) EXPECT() *MockinboxMockRecorder {
+	return m.recorder
+}
+
+// Reserve mocks base method.
+func (m *Mockinbox) Reserve(ctx context.Context, commandID, tripID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Reserve", ctx, commandID, tripID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Reserve indicates an expected call of Reserve.
+func (mr *MockinboxMockRecorder) Reserve(ctx, commandID, tripID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Reserve", reflect.TypeOf((*Mockinbox)(nil).Reserve), ctx, commandID, tripID)
 }
 
 // Mockevents is a mock of events interface.

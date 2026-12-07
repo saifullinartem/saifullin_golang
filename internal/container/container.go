@@ -9,18 +9,24 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
 
 	"github.com/saifullinartem/saifullin_golang/internal/config"
 	"github.com/saifullinartem/saifullin_golang/internal/gateway/push"
+	"github.com/saifullinartem/saifullin_golang/internal/grpc/interceptor"
+	grpctrip "github.com/saifullinartem/saifullin_golang/internal/grpc/trip"
 	transport "github.com/saifullinartem/saifullin_golang/internal/http"
 	"github.com/saifullinartem/saifullin_golang/internal/http/middleware"
 	httpcreate "github.com/saifullinartem/saifullin_golang/internal/http/trip/create"
 	httpfinish "github.com/saifullinartem/saifullin_golang/internal/http/trip/finish"
 	httpget "github.com/saifullinartem/saifullin_golang/internal/http/trip/get"
 	httpposition "github.com/saifullinartem/saifullin_golang/internal/http/trip/position"
+	"github.com/saifullinartem/saifullin_golang/internal/infra/kafka"
 	"github.com/saifullinartem/saifullin_golang/internal/infra/postgres"
 	"github.com/saifullinartem/saifullin_golang/internal/infra/postgres/transaction"
 	"github.com/saifullinartem/saifullin_golang/internal/infra/telemetry"
+	"github.com/saifullinartem/saifullin_golang/internal/positionsub"
 	repository "github.com/saifullinartem/saifullin_golang/internal/repository/trip"
 	"github.com/saifullinartem/saifullin_golang/internal/usecase/trip/create"
 	"github.com/saifullinartem/saifullin_golang/internal/usecase/trip/finish"
@@ -31,13 +37,18 @@ import (
 
 type Container struct {
 	Server         *http.Server
+	GRPCServer     *grpc.Server
 	Logger         *slog.Logger
+	grpcHealth     *health.Server
 	pool           *pgxpool.Pool
 	telemetry      *telemetry.Providers
 	stopBackground context.CancelFunc
 	scannerDone    chan struct{}
+	consumerDone   chan struct{}
 	poolWorker     *positions.Pool
 	pushGateway    *push.Gateway
+	publisher      *kafka.Publisher
+	positionHub    *positionsub.Hub
 }
 
 func New(ctx context.Context, cfg config.Config) (result *Container, err error) {
@@ -47,6 +58,7 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 		return nil, err
 	}
 	c := &Container{Logger: logger, telemetry: tel}
+	appCtx := context.WithoutCancel(ctx)
 	defer func() {
 		if err != nil {
 			c.Close(ctx)
@@ -78,7 +90,7 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 	if err != nil {
 		return nil, err
 	}
-	positionMetrics, err := telemetry.NewPositionMetrics(meter)
+	positionMetrics, err := telemetry.NewPositionMetrics(appCtx, meter)
 	if err != nil {
 		return nil, err
 	}
@@ -96,35 +108,76 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 		return nil, fmt.Errorf("active trips gauge: %w", err)
 	}
 	clock := telemetry.Clock{}
-	pushGateway := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout, tel.Traces.Tracer("tripgo/push"))
+	rpcMeter := tel.Metrics.Meter("tripgo/grpc")
+	rpcTracer := tel.Traces.Tracer("tripgo/grpc")
+	clientRPC, err := interceptor.New(rpcMeter, rpcTracer, logger, "rpc.client.duration")
+	if err != nil {
+		return nil, err
+	}
+	serverRPC, err := interceptor.New(rpcMeter, rpcTracer, logger, "rpc.server.duration")
+	if err != nil {
+		return nil, err
+	}
+	pushGateway, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, clientRPC.ClientUnary)
+	if err != nil {
+		return nil, err
+	}
+	c.pushGateway = pushGateway
+	createUC := create.New(repo, history, tx, clock, events, logger)
+	tripEvents, consumer, err := c.messaging(cfg, create.NewCommand(createUC, repo))
+	if err != nil {
+		return nil, err
+	}
+	getUC := get.New(repo)
+	c.positionHub = positionsub.New(16)
 	workerPool := positions.New(cfg.PositionWorkers, cfg.PositionQueueSize, cfg.PushRequestTimeout, pushGateway, logger, positionMetrics)
 	workerPool.SetTracer(tel.Traces.Tracer("tripgo/positions"))
-	backgroundCtx, stopBackground := context.WithCancel(context.Background())
-	workerPool.Start(context.Background())
-	scanner := positions.NewScanner(repo, workerPool, cfg.PositionCheckInterval, cfg.PositionStaleAfter, logger, cfg.PositionScanBatchSize)
-	scanner.SetTracer(tel.Traces.Tracer("tripgo/positions"))
-	c.scannerDone = make(chan struct{})
-	go func() {
-		defer close(c.scannerDone)
-		scanner.Run(backgroundCtx)
-	}()
-	positionUC := positionusecase.New(repo, tx, positionMetrics)
-	positionHandler := httpposition.New(positionUC, workerPool.Cancel)
-	c.stopBackground, c.poolWorker, c.pushGateway = stopBackground, workerPool, pushGateway
-	handler := transport.New(httpcreate.New(create.New(repo, history, tx, clock, events, logger)), httpget.New(get.New(repo)), httpfinish.New(finish.New(repo, history, tx, clock, events, logger)), c.pool, cfg.DatabaseQueryTimeout, positionHandler)
+	updates := &tripUpdates{
+		Usecase: positionusecase.New(repo, tx, positionMetrics),
+		finish:  finish.New(repo, history, tx, clock, events, logger),
+		hub:     c.positionHub, pool: workerPool, tripEvents: tripEvents,
+	}
+	handler := transport.New(httpcreate.New(createUC), httpget.New(getUC), httpfinish.New(updates), c.pool, cfg.DatabaseQueryTimeout, httpposition.New(updates))
 	router := transport.NewRouter(handler)
 	mw, err := middleware.New(logger, tel.Traces, tel.Metrics, router)
 	if err != nil {
 		return nil, err
 	}
 	c.Server = &http.Server{Addr: cfg.HTTPAddr, Handler: mw.Wrap(router), ReadTimeout: cfg.HTTPReadTimeout, ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout, WriteTimeout: cfg.HTTPWriteTimeout, IdleTimeout: cfg.HTTPIdleTimeout}
+	c.GRPCServer, c.grpcHealth = grpctrip.New(serverRPC, createUC, getUC, updates, updates, c.positionHub)
+	c.startBackground(appCtx, positions.NewScanner(repo, workerPool, cfg.PositionCheckInterval, cfg.PositionStaleAfter, logger, cfg.PositionScanBatchSize), workerPool, consumer)
 	return c, nil
+}
+
+func (c *Container) startBackground(appCtx context.Context, scanner *positions.Scanner, pool *positions.Pool, consumer *kafka.Consumer) {
+	ctx, stop := context.WithCancel(appCtx)
+	c.stopBackground, c.poolWorker = stop, pool
+	pool.Start(appCtx)
+	scanner.SetTracer(c.telemetry.Traces.Tracer("tripgo/positions"))
+	c.scannerDone, c.consumerDone = make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(c.scannerDone)
+		scanner.Run(ctx)
+	}()
+	go c.runConsumer(ctx, consumer)
+}
+
+func (c *Container) DrainTransports() {
+	if c.positionHub != nil {
+		c.positionHub.Close()
+	}
+	if c.grpcHealth != nil {
+		c.grpcHealth.Shutdown()
+	}
 }
 
 func (c *Container) Close(ctx context.Context) {
 	if c.stopBackground != nil {
 		c.stopBackground()
+	}
+	if c.scannerDone != nil {
 		<-c.scannerDone
+		<-c.consumerDone
 	}
 	if c.poolWorker != nil {
 		if err := c.poolWorker.Stop(ctx); err != nil {
@@ -132,7 +185,12 @@ func (c *Container) Close(ctx context.Context) {
 		}
 	}
 	if c.pushGateway != nil {
-		c.pushGateway.Close()
+		if err := c.pushGateway.Close(); err != nil {
+			c.Logger.WarnContext(ctx, "close Push Service connection", "error", err)
+		}
+	}
+	if c.publisher != nil {
+		c.publisher.Close()
 	}
 	if err := c.telemetry.Shutdown(ctx); err != nil {
 		c.Logger.WarnContext(ctx, "telemetry shutdown incomplete", "error", err)

@@ -163,3 +163,51 @@ func (mr *MockfinishHandlerMockRecorder) FinishTrip(arg0, arg1, arg2 any) *gomoc
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FinishTrip", reflect.TypeOf((*MockfinishHandler)(nil).FinishTrip), arg0, arg1, arg2)
 }
+
+// MockpositionHandler is a mock of positionHandler interface.
+type MockpositionHandler struct {
+	ctrl     *gomock.Controller
+	recorder *MockpositionHandlerMockRecorder
+	isgomock struct{}
+}
+
+// MockpositionHandlerMockRecorder is the mock recorder for MockpositionHandler.
+type MockpositionHandlerMockRecorder struct {
+	mock *MockpositionHandler
+}
+
+// NewMockpositionHandler creates a new mock instance.
+func NewMockpositionHandler(ctrl *gomock.Controller) *MockpositionHandler {
+	mock := &MockpositionHandler{ctrl: ctrl}
+	mock.recorder = &MockpositionHandlerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpositionHandler) EXPECT() *MockpositionHandlerMockRecorder {
+	return m.recorder
+}
+
+// CreateTripPosition mocks base method.
+func (m *MockpositionHandler) CreateTripPosition(arg0 http.ResponseWriter, arg1 *http.Request, arg2 api.TripId) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "CreateTripPosition", arg0, arg1, arg2)
+}
+
+// CreateTripPosition indicates an expected call of CreateTripPosition.
+func (mr *MockpositionHandlerMockRecorder) CreateTripPosition(arg0, arg1, arg2 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateTripPosition", reflect.TypeOf((*MockpositionHandler)(nil).CreateTripPosition), arg0, arg1, arg2)
+}
+
+// ListTripPositions mocks base method.
+func (m *MockpositionHandler) ListTripPositions(arg0 http.ResponseWriter, arg1 *http.Request, arg2 api.TripId) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ListTripPositions", arg0, arg1, arg2)
+}
+
+// ListTripPositions indicates an expected call of ListTripPositions.
+func (mr *MockpositionHandlerMockRecorder) ListTripPositions(arg0, arg1, arg2 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListTripPositions", reflect.TypeOf((*MockpositionHandler)(nil).ListTripPositions), arg0, arg1, arg2)
+}

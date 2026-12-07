@@ -5,6 +5,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/saifullinartem/saifullin_golang/internal/model"
 )
 
@@ -16,6 +18,9 @@ type historyRepository interface {
 }
 type txManager interface {
 	Do(context.Context, func(context.Context) error) error
+}
+type inbox interface {
+	Reserve(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
 }
 type (
 	events interface{ Created(context.Context) }
