@@ -43,6 +43,20 @@ func (m *MocktripRepository) EXPECT() *MocktripRepositoryMockRecorder {
 	return m.recorder
 }
 
+// EnqueueCompleted mocks base method.
+func (m *MocktripRepository) EnqueueCompleted(arg0 context.Context, arg1 model.Trip) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EnqueueCompleted", arg0, arg1)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// EnqueueCompleted indicates an expected call of EnqueueCompleted.
+func (mr *MocktripRepositoryMockRecorder) EnqueueCompleted(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EnqueueCompleted", reflect.TypeOf((*MocktripRepository)(nil).EnqueueCompleted), arg0, arg1)
+}
+
 // Finish mocks base method.
 func (m *MocktripRepository) Finish(arg0 context.Context, arg1 uuid.UUID, arg2 time.Time) (model.Trip, error) {
 	m.ctrl.T.Helper()

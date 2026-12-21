@@ -12,7 +12,7 @@ import (
 func (c *Container) messaging(cfg config.Config, command *create.Command) (*kafka.TripEvents, *kafka.Consumer, error) {
 	meter := c.telemetry.Metrics.Meter("tripgo/kafka")
 	tracer := c.telemetry.Traces.Tracer("tripgo/kafka")
-	publisher, err := kafka.NewPublisher(cfg.BrokerBrokers, tracer, meter)
+	publisher, err := kafka.NewPublisher(cfg.BrokerBrokers, tracer, meter, cfg.Retry, cfg.PublishTimeout)
 	if err != nil {
 		return nil, nil, err
 	}

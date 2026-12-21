@@ -43,6 +43,9 @@ func (s *Usecase) Finish(ctx context.Context, id uuid.UUID) (model.Trip, error) 
 		if err := s.history.Add(ctx, model.StatusChange{TripID: id, FromStatus: &from, ToStatus: trip.Completed, ChangedAt: *completed.FinishedAt}); err != nil {
 			return fmt.Errorf("save completion history: %w", err)
 		}
+		if err := s.repository.EnqueueCompleted(ctx, completed); err != nil {
+			return fmt.Errorf("enqueue trip completion: %w", err)
+		}
 		return nil
 	})
 	if err != nil {

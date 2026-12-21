@@ -9,6 +9,7 @@ import (
 )
 
 type Config struct {
+	Resilience
 	OTelServiceName string
 	OTelProtocol    string
 	ServiceVersion  string
@@ -120,6 +121,9 @@ func Load() (Config, error) {
 	}
 	if cfg.OTelProtocol != "grpc" && cfg.OTelProtocol != "http/protobuf" {
 		return Config{}, fmt.Errorf("OTEL_EXPORTER_OTLP_PROTOCOL must be grpc or http/protobuf")
+	}
+	if err := cfg.load(); err != nil {
+		return Config{}, err
 	}
 	return cfg, nil
 }

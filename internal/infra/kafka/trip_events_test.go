@@ -36,14 +36,14 @@ func TestTripCompletedEvent(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		h := headers{record}
-		if record.Topic != "trip.events.v1" || string(record.Key) != value.ID.String() || h.Get("content-type") != "application/json" || h.Get("event_type") != completedType {
+		if record.Topic != "trip.events.v1" || string(record.Key) != value.ID.String() || h.Get("content-type") != "application/json" || h.Get("event_type") != "trip.completed" {
 			t.Fatalf("unexpected Kafka record: %+v", record)
 		}
-		var event TripCompletedEvent
+		var event model.TripCompletedEvent
 		if err := json.Unmarshal(record.Value, &event); err != nil {
 			t.Fatal(err)
 		}
-		if event.EventID == uuid.Nil || h.Get("event_id") != event.EventID.String() || event.EventType != completedType ||
+		if event.EventID == uuid.Nil || h.Get("event_id") != event.EventID.String() || event.EventType != "trip.completed" ||
 			event.TripID != value.ID || event.UserID != value.UserID || event.DriverID != value.DriverID || event.Price != value.Price ||
 			!event.StartedAt.Equal(value.StartedAt) || !event.FinishedAt.Equal(finished) || event.OccurredAt.IsZero() || event.FinishedAt.Location() != time.UTC {
 			t.Fatalf("unexpected event: %+v", event)
@@ -51,21 +51,27 @@ func TestTripCompletedEvent(t *testing.T) {
 		eventID = event.EventID
 		return nil
 	})
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	events.TripCompleted(ctx, value)
-
+	if err := events.Publish(t.Context(), model.Completion(value)); err != nil {
+		t.Fatal(err)
+	}
 	publisher.EXPECT().Publish(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record *kgo.Record) error {
 		if (headers{record}).Get("event_id") == eventID.String() {
 			t.Fatal("event_id reused for a different event")
 		}
 		return errors.New("broker unavailable")
 	})
-	events.TripCompleted(t.Context(), value)
-	if !strings.Contains(logs.String(), `"level":"ERROR"`) || !strings.Contains(logs.String(), "broker unavailable") {
+	if err := events.Publish(t.Context(), model.Completion(value)); err == nil {
+		t.Fatal("missing failure")
+	}
+	if !strings.Contains(logs.String(), `"level":"WARN"`) || !strings.Contains(logs.String(), "broker unavailable") {
 		t.Fatalf("publish error not logged: %s", &logs)
 	}
 
+	checkPublished(t, reader)
+}
+
+func checkPublished(t *testing.T, reader *sdkmetric.ManualReader) {
+	t.Helper()
 	var out metricdata.ResourceMetrics
 	if err := reader.Collect(t.Context(), &out); err != nil {
 		t.Fatal(err)

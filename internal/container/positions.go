@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/saifullinartem/saifullin_golang/internal/infra/kafka"
 	"github.com/saifullinartem/saifullin_golang/internal/model"
 	"github.com/saifullinartem/saifullin_golang/internal/positionsub"
 	"github.com/saifullinartem/saifullin_golang/internal/usecase/trip/finish"
@@ -16,10 +15,9 @@ import (
 
 type tripUpdates struct {
 	*position.Usecase
-	finish     *finish.Usecase
-	hub        *positionsub.Hub
-	pool       *positions.Pool
-	tripEvents *kafka.TripEvents
+	finish *finish.Usecase
+	hub    *positionsub.Hub
+	pool   *positions.Pool
 
 	mu    sync.Mutex
 	locks map[uuid.UUID]*tripLock
@@ -80,15 +78,6 @@ func (s *tripUpdates) Save(ctx context.Context, input model.PositionInput) (mode
 }
 
 func (s *tripUpdates) Finish(ctx context.Context, id uuid.UUID) (model.Trip, error) {
-	trip, err := s.finishTrip(ctx, id)
-	if err != nil {
-		return model.Trip{}, err
-	}
-	s.tripEvents.TripCompleted(ctx, trip)
-	return trip, nil
-}
-
-func (s *tripUpdates) finishTrip(ctx context.Context, id uuid.UUID) (model.Trip, error) {
 	unlock, err := s.lockTrip(ctx, id)
 	if err != nil {
 		return model.Trip{}, err

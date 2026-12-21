@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/saifullinartem/saifullin_golang/internal/config"
 	pushv1 "github.com/saifullinartem/saifullin_golang/internal/generated/push/v1"
 	"github.com/saifullinartem/saifullin_golang/internal/grpc/interceptor"
 )
@@ -48,7 +49,7 @@ func gatewayFor(t *testing.T, timeout time.Duration, send pushServer) (*Gateway,
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway, err := New(listener.Addr().String(), timeout, rec.ClientUnary)
+	gateway, err := New(listener.Addr().String(), timeout, rec.ClientUnary, config.Resilience{RPS: 10, Burst: 4, Failures: 5}, noop.NewMeterProvider().Meter("test"))
 	if err != nil {
 		t.Fatal(err)
 	}

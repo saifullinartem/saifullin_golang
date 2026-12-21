@@ -11,6 +11,7 @@ import (
 )
 
 type tripRepository interface {
+	EnqueueCompleted(context.Context, model.Trip) error
 	Get(context.Context, uuid.UUID) (model.Trip, error)
 	Finish(context.Context, uuid.UUID, time.Time) (model.Trip, error)
 }

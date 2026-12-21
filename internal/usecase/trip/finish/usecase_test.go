@@ -21,8 +21,8 @@ import (
 func TestFinish(t *testing.T) {
 	failed := errors.New("database unavailable")
 	for _, tt := range []struct {
-		name, status                                            string
-		readErr, saveErr, historyErr, txErr, commitErr, wantErr error
+		name, status                                                        string
+		readErr, saveErr, historyErr, enqueueErr, txErr, commitErr, wantErr error
 	}{
 		{name: "success", status: trip.Active},
 		{name: "completed", status: trip.Completed, wantErr: trip.ErrTripCompleted},
@@ -31,6 +31,7 @@ func TestFinish(t *testing.T) {
 		{name: "concurrent finish", status: trip.Active, saveErr: trip.ErrTripCompleted, wantErr: trip.ErrTripCompleted},
 		{name: "save failure", status: trip.Active, saveErr: failed, wantErr: failed},
 		{name: "history failure", status: trip.Active, historyErr: failed, wantErr: failed},
+		{name: "outbox failure", status: trip.Active, enqueueErr: failed, wantErr: failed},
 		{name: "transaction failure", txErr: failed, wantErr: failed},
 		{name: "commit failure", status: trip.Active, commitErr: failed, wantErr: failed},
 	} {
@@ -66,6 +67,9 @@ func TestFinish(t *testing.T) {
 						if tt.saveErr == nil {
 							from := trip.Active
 							history.EXPECT().Add(ctx, model.StatusChange{TripID: id, FromStatus: &from, ToStatus: trip.Completed, ChangedAt: at}).Return(tt.historyErr)
+							if tt.historyErr == nil {
+								repo.EXPECT().EnqueueCompleted(ctx, value).Return(tt.enqueueErr)
+							}
 						}
 					}
 				}

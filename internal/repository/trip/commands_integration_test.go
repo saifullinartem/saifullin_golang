@@ -25,6 +25,7 @@ import (
 	"github.com/saifullinartem/saifullin_golang/internal/consumer/tripcommands"
 	domain "github.com/saifullinartem/saifullin_golang/internal/domain/trip"
 	"github.com/saifullinartem/saifullin_golang/internal/infra/kafka"
+	"github.com/saifullinartem/saifullin_golang/internal/infra/retry"
 	"github.com/saifullinartem/saifullin_golang/internal/infra/telemetry"
 	"github.com/saifullinartem/saifullin_golang/internal/model"
 	"github.com/saifullinartem/saifullin_golang/internal/usecase/trip/create"
@@ -132,7 +133,7 @@ func TestKafkaCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher, err := kafka.NewPublisher(brokers, tracer, meter)
+	publisher, err := kafka.NewPublisher(brokers, tracer, meter, retry.Policy{Attempts: 1}, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

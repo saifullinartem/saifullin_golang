@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
@@ -32,6 +33,7 @@ import (
 	"github.com/saifullinartem/saifullin_golang/internal/usecase/trip/finish"
 	"github.com/saifullinartem/saifullin_golang/internal/usecase/trip/get"
 	positionusecase "github.com/saifullinartem/saifullin_golang/internal/usecase/trip/position"
+	"github.com/saifullinartem/saifullin_golang/internal/worker/outbox"
 	"github.com/saifullinartem/saifullin_golang/internal/worker/positions"
 )
 
@@ -43,6 +45,7 @@ type Container struct {
 	pool           *pgxpool.Pool
 	telemetry      *telemetry.Providers
 	stopBackground context.CancelFunc
+	outboxDone     chan struct{}
 	scannerDone    chan struct{}
 	consumerDone   chan struct{}
 	poolWorker     *positions.Pool
@@ -118,7 +121,7 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 	if err != nil {
 		return nil, err
 	}
-	pushGateway, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, clientRPC.ClientUnary)
+	pushGateway, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, clientRPC.ClientUnary, cfg.Resilience, rpcMeter)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +131,11 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 	if err != nil {
 		return nil, err
 	}
+	batchTimeout := cfg.DatabaseQueryTimeout + time.Duration(cfg.Batch)*(cfg.PublishTimeout+cfg.DatabaseQueryTimeout)
+	relay, err := outbox.New(repo, transaction.NewTxManager(c.pool, batchTimeout), tripEvents, cfg.Resilience, meter, logger)
+	if err != nil {
+		return nil, fmt.Errorf("configure outbox: %w", err)
+	}
 	getUC := get.New(repo)
 	c.positionHub = positionsub.New(16)
 	workerPool := positions.New(cfg.PositionWorkers, cfg.PositionQueueSize, cfg.PushRequestTimeout, pushGateway, logger, positionMetrics)
@@ -135,7 +143,7 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 	updates := &tripUpdates{
 		Usecase: positionusecase.New(repo, tx, positionMetrics),
 		finish:  finish.New(repo, history, tx, clock, events, logger),
-		hub:     c.positionHub, pool: workerPool, tripEvents: tripEvents,
+		hub:     c.positionHub, pool: workerPool,
 	}
 	handler := transport.New(httpcreate.New(createUC), httpget.New(getUC), httpfinish.New(updates), c.pool, cfg.DatabaseQueryTimeout, httpposition.New(updates))
 	router := transport.NewRouter(handler)
@@ -145,11 +153,11 @@ func New(ctx context.Context, cfg config.Config) (result *Container, err error) 
 	}
 	c.Server = &http.Server{Addr: cfg.HTTPAddr, Handler: mw.Wrap(router), ReadTimeout: cfg.HTTPReadTimeout, ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout, WriteTimeout: cfg.HTTPWriteTimeout, IdleTimeout: cfg.HTTPIdleTimeout}
 	c.GRPCServer, c.grpcHealth = grpctrip.New(serverRPC, createUC, getUC, updates, updates, c.positionHub)
-	c.startBackground(appCtx, positions.NewScanner(repo, workerPool, cfg.PositionCheckInterval, cfg.PositionStaleAfter, logger, cfg.PositionScanBatchSize), workerPool, consumer)
+	c.startBackground(appCtx, positions.NewScanner(repo, workerPool, cfg.PositionCheckInterval, cfg.PositionStaleAfter, logger, cfg.PositionScanBatchSize), workerPool, consumer, relay)
 	return c, nil
 }
 
-func (c *Container) startBackground(appCtx context.Context, scanner *positions.Scanner, pool *positions.Pool, consumer *kafka.Consumer) {
+func (c *Container) startBackground(appCtx context.Context, scanner *positions.Scanner, pool *positions.Pool, consumer *kafka.Consumer, relay *outbox.Worker) {
 	ctx, stop := context.WithCancel(appCtx)
 	c.stopBackground, c.poolWorker = stop, pool
 	pool.Start(appCtx)
@@ -159,6 +167,8 @@ func (c *Container) startBackground(appCtx context.Context, scanner *positions.S
 		defer close(c.scannerDone)
 		scanner.Run(ctx)
 	}()
+	c.outboxDone = make(chan struct{})
+	go func() { defer close(c.outboxDone); relay.Run(ctx) }()
 	go c.runConsumer(ctx, consumer)
 }
 
@@ -178,6 +188,7 @@ func (c *Container) Close(ctx context.Context) {
 	if c.scannerDone != nil {
 		<-c.scannerDone
 		<-c.consumerDone
+		<-c.outboxDone
 	}
 	if c.poolWorker != nil {
 		if err := c.poolWorker.Stop(ctx); err != nil {
