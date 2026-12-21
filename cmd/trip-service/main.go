@@ -4,21 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"google.golang.org/grpc"
+
 	"github.com/saifullinartem/saifullin_golang/internal/config"
-	"github.com/saifullinartem/saifullin_golang/internal/database"
-	"github.com/saifullinartem/saifullin_golang/internal/httpserver"
-	"github.com/saifullinartem/saifullin_golang/internal/trip"
+	"github.com/saifullinartem/saifullin_golang/internal/container"
 )
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("trip service stopped", "error", err)
+		container.LogError(context.Background(), err)
 		os.Exit(1)
 	}
 }
@@ -29,52 +29,50 @@ func run() error {
 		return err
 	}
 
-	var level slog.Level
-	switch cfg.LogLevel {
-	case "debug":
-		level = slog.LevelDebug
-	case "warn":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
-	default:
-		level = slog.LevelInfo
+	signals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	listener, err := (&net.ListenConfig{}).Listen(signals, "tcp", cfg.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
 	}
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
-
-	pool, err := database.Open(context.Background(), cfg)
+	defer listener.Close()
+	app, err := container.New(signals, cfg)
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
-	repository := trip.NewRepository(pool, cfg.DatabaseQueryTimeout)
-	history := trip.NewHistoryRepository(pool, cfg.DatabaseQueryTimeout)
-	tx := database.NewTxManager(pool, cfg.DatabaseQueryTimeout)
-	service := trip.NewService(repository, history, tx)
-	server := httpserver.New(cfg, pool, cfg.DatabaseQueryTimeout, service)
-	serverErrors := make(chan error, 1)
+	server := app.Server
+	serverErrors := make(chan error, 2)
 	go func() {
-		slog.Info("HTTP server listening", "address", cfg.HTTPAddr)
+		app.Logger.Info("HTTP server listening", "address", cfg.HTTPAddr)
 		serverErrors <- server.ListenAndServe()
 	}()
+	go func() {
+		app.Logger.Info("gRPC server listening", "address", cfg.GRPCAddr)
+		serverErrors <- app.GRPCServer.Serve(listener)
+	}()
 
-	signals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
+	var serveErr error
 	select {
-	case err := <-serverErrors:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+	case serveErr = <-serverErrors:
+		if errors.Is(serveErr, http.ErrServerClosed) || errors.Is(serveErr, grpc.ErrServerStopped) {
+			serveErr = nil
 		}
-		return err
 	case <-signals.Done():
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		closeErr := server.Close()
-		return errors.Join(fmt.Errorf("HTTP shutdown did not complete within SHUTDOWN_TIMEOUT: %w", err), closeErr)
+	app.DrainTransports()
+	grpcErrors := make(chan error, 1)
+	go func() { grpcErrors <- stopGRPC(ctx, app.GRPCServer) }()
+	shutdownErr := server.Shutdown(ctx)
+	if shutdownErr != nil {
+		shutdownErr = errors.Join(fmt.Errorf("HTTP shutdown did not complete within SHUTDOWN_TIMEOUT: %w", shutdownErr), server.Close())
 	}
+	grpcErr := <-grpcErrors
+	closeErr := closeWithinContext(ctx, app)
+	if err := errors.Join(serveErr, shutdownErr, grpcErr, closeErr); err != nil {
+		return err
+	}
+	app.Logger.Info("service stopped")
 	return nil
 }
